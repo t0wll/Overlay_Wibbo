@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Combined Gamepad and Stick Overlay</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+}
+
+/* GAMEPAD VIEWER */
+#gamepad-frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: none;
+    z-index: 1;
+}
+
+/* STICK OVERLAY */
+#stick-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 2;
+}
+
+/* LEFT STICK POSITION */
+#left {
+    position: absolute;
+    width: 148px;
+    height: 148px;
+    left: 297px;
+    top: 380px;
+}
+
+/* RIGHT STICK POSITION */
+#right {
+    position: absolute;
+    width: 148px;
+    height: 148px;
+    left: 555px;
+    top: 380px;
+}
+
+canvas {
+    display: block;
+}
+</style>
+</head>
+
+<body>
+
+<!-- GAMEPAD VIEWER WITH TESTBLUE4 CSS -->
+<iframe
+    id="gamepad-frame"
+    src="https://overlay.gamepadviewer.com/?p=1&css=https%3A%2F%2Fcdn.jsdelivr.net%2Fgh%2Ft0wll%2FOverlay_Wibbo%40main%2FOverlay_Wibbo.css">
+</iframe>
+
+<!-- LEFT AND RIGHT STICK CANVASES -->
+<div id="stick-overlay">
+    <canvas id="left"></canvas>
+    <canvas id="right"></canvas>
+</div>
+
+<script>
+(() => {
+
+    const TRAIL_MS = 300;
+    const WHITE = '#ffffff';
+
+    const sticks = [
+        {
+            el: document.getElementById('left'),
+            axes: [0, 1],
+            trail: []
+        },
+        {
+            el: document.getElementById('right'),
+            axes: [2, 3],
+            trail: []
+        }
+    ];
+
+    let selectedPad = null;
+
+    function resize() {
+        for (const s of sticks) {
+            const rect = s.el.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+
+            s.el.width = Math.round(rect.width * dpr);
+            s.el.height = Math.round(rect.height * dpr);
+
+            s.ctx = s.el.getContext('2d');
+            s.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            s.w = rect.width;
+            s.h = rect.height;
+        }
+    }
+
+    resize();
+    window.addEventListener('resize', resize);
+
+    function findPad() {
+        const pads = navigator.getGamepads
+            ? navigator.getGamepads()
+            : [];
+
+        if (selectedPad !== null && pads[selectedPad]) {
+            return pads[selectedPad];
+        }
+
+        for (let i = 0; i < pads.length; i++) {
+            if (pads[i]) {
+                selectedPad = i;
+                return pads[i];
+            }
+        }
+
+        return null;
+    }
+
+    window.addEventListener('gamepadconnected', e => {
+        selectedPad = e.gamepad.index;
+    });
+
+    window.addEventListener('gamepaddisconnected', e => {
+        if (selectedPad === e.gamepad.index) {
+            selectedPad = null;
+        }
+    });
+
+    function render(s, x, y, now) {
+        const ctx = s.ctx;
+        const w = s.w;
+        const h = s.h;
+
+        const cx = w / 2;
+        const cy = h / 2;
+        const radius = Math.min(w, h) * 0.46;
+
+        ctx.clearRect(0, 0, w, h);
+
+        /* BLACK CIRCULAR STICK RANGE */
+        ctx.beginPath();
+        ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+        ctx.fillStyle = '#000';
+        ctx.fill();
+
+        /* MOVEMENT TRAIL */
+        const last = s.trail[s.trail.length - 1];
+
+        if (!last) {
+            s.trail.push({ x, y, t: now });
+        } else {
+            const distance = Math.hypot(
+                x - last.x,
+                y - last.y
+            );
+
+            if (distance > 0.0005) {
+                const steps = Math.max(
+                    1,
+                    Math.ceil(distance / 0.006)
+                );
+
+                for (let i = 1; i <= steps; i++) {
+                    const amount = i / steps;
+
+                    s.trail.push({
+                        x: last.x + (x - last.x) * amount,
+                        y: last.y + (y - last.y) * amount,
+                        t: last.t + (now - last.t) * amount
+                    });
+                }
+            }
+        }
+
+        s.trail = s.trail.filter(
+            p => now - p.t < TRAIL_MS
+        );
+
+        /* FADING WHITE TRAIL */
+
+        const MAX_REACH = 0.85; // 85% of the black circle's radius
+
+        for (let i = 1; i < s.trail.length; i++) {
+            const a = s.trail[i - 1];
+            const b = s.trail[i];
+
+            const fade = Math.max(
+                0,
+                1 - (now - b.t) / TRAIL_MS
+            );
+
+            ctx.beginPath();
+            ctx.moveTo(
+                cx + a.x * radius * MAX_REACH,
+                cy + a.y * radius * MAX_REACH
+            );
+            ctx.lineTo(
+                cx + b.x * radius * MAX_REACH,
+                cy + b.y * radius * MAX_REACH
+            );
+
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle =
+                `rgba(255,255,255,${fade * 0.95})`;
+
+            ctx.stroke();
+        }
+
+        const px = cx + x * radius * MAX_REACH;
+        const py = cy + y * radius * MAX_REACH;
+
+        /* CENTER-TO-DOT LINE */
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(px, py);
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = WHITE;
+        ctx.stroke();
+
+        /* POSITION DOT */
+        ctx.beginPath();
+        ctx.arc(px, py, 2.7, 0, Math.PI * 2);
+        ctx.fillStyle = WHITE;
+        ctx.fill();
+    }
+
+    function loop(now) {
+        const pad = findPad();
+
+        for (const s of sticks) {
+            let x = 0;
+            let y = 0;
+
+            if (pad) {
+                x = Math.max(
+                    -1,
+                    Math.min(1, Number(pad.axes[s.axes[0]]) || 0)
+                );
+
+                y = Math.max(
+                    -1,
+                    Math.min(1, Number(pad.axes[s.axes[1]]) || 0)
+                );
+            }
+
+            render(s, x, y, now);
+        }
+
+        requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+
+})();
+</script>
+
+</body>
+</html>
